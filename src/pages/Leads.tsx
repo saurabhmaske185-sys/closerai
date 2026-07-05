@@ -4,9 +4,11 @@ import { Plus, Search, Filter, Download, Upload, MoreHorizontal, Mail, Phone, Gl
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useLeads } from '../context/LeadsContext';
 import { db } from '../lib/firebase';
-import { collection, query, where, onSnapshot, addDoc, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { Lead } from '../types';
+import { guestStorage } from '../lib/guestStorage';
 
 const statusColors = {
   'New': 'bg-blue-500/10 text-blue-400 border-blue-500/20',
@@ -24,14 +26,15 @@ const priorityColors = {
 };
 
 export default function Leads() {
-  const { currentUser } = useAuth();
-  const [leads, setLeads] = useState<Lead[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const { currentUser, isGuest } = useAuth();
+  const { leads, isLoading: isLoadingLeads } = useLeads();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
   const [selectedLeads, setSelectedLeads] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
   
+  const isLoading = isLoadingLeads;
+
   // Toast state
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -39,32 +42,6 @@ export default function Leads() {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3000);
   };
-
-  useEffect(() => {
-    if (!currentUser?.uid || !db) return;
-
-    const q = query(collection(db, 'leads'), where('userId', '==', currentUser.uid));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const fetchedLeads: Lead[] = [];
-      snapshot.forEach((doc) => {
-        fetchedLeads.push({ id: doc.id, ...doc.data() } as Lead);
-      });
-      // Sort by creation time (descending)
-      fetchedLeads.sort((a, b) => {
-        const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-        const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
-        return timeB - timeA;
-      });
-      setLeads(fetchedLeads);
-      setIsLoading(false);
-    }, (error) => {
-      console.error("Error fetching leads:", error);
-      showToast("Failed to fetch leads", "error");
-      setIsLoading(false);
-    });
-
-    return () => unsubscribe();
-  }, [currentUser]);
 
   const handleSelectAll = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
@@ -87,6 +64,16 @@ export default function Leads() {
   const handleDelete = async (id: string) => {
     if(!confirm('Are you sure you want to delete this lead?')) return;
     try {
+      if (isGuest) {
+        const currentLeads = guestStorage.getLeads();
+        const updated = currentLeads.filter(l => l.id !== id);
+        guestStorage.saveLeads(updated);
+        const newSelected = new Set(selectedLeads);
+        newSelected.delete(id);
+        setSelectedLeads(newSelected);
+        showToast('Lead deleted successfully', 'success');
+        return;
+      }
       await deleteDoc(doc(db, 'leads', id));
       const newSelected = new Set(selectedLeads);
       newSelected.delete(id);
@@ -101,6 +88,14 @@ export default function Leads() {
   const handleDeleteSelected = async () => {
     if(!confirm(`Delete ${selectedLeads.size} selected leads?`)) return;
     try {
+      if (isGuest) {
+        const currentLeads = guestStorage.getLeads();
+        const updated = currentLeads.filter(l => !selectedLeads.has(l.id));
+        guestStorage.saveLeads(updated);
+        setSelectedLeads(new Set());
+        showToast('Selected leads deleted successfully', 'success');
+        return;
+      }
       const deletePromises = Array.from(selectedLeads).map((id) => deleteDoc(doc(db!, 'leads', id as string)));
       await Promise.all(deletePromises);
       setSelectedLeads(new Set());
@@ -113,7 +108,7 @@ export default function Leads() {
 
   const handleSaveLead = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!currentUser?.uid || !db) return;
+    if (!currentUser?.uid || (!db && !isGuest)) return;
 
     setIsSaving(true);
     const formData = new FormData(e.currentTarget);
@@ -135,6 +130,26 @@ export default function Leads() {
     };
 
     try {
+      if (isGuest) {
+        const currentLeads = guestStorage.getLeads();
+        if (editingLead) {
+          const updated = currentLeads.map(l => l.id === editingLead.id ? { ...l, ...leadData } : l);
+          guestStorage.saveLeads(updated);
+          showToast('Lead updated successfully', 'success');
+        } else {
+          const newLead: Lead = {
+            ...leadData,
+            id: 'guest-lead-' + Date.now(),
+            createdAt: { toMillis: () => Date.now() }
+          };
+          guestStorage.saveLeads([newLead, ...currentLeads]);
+          showToast('Lead added successfully', 'success');
+        }
+        setIsAddModalOpen(false);
+        setEditingLead(null);
+        return;
+      }
+
       if (editingLead) {
         await updateDoc(doc(db, 'leads', editingLead.id), leadData);
         showToast('Lead updated successfully', 'success');

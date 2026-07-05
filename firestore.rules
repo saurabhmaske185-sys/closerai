@@ -5,13 +5,16 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
     match /leads/{docId} {
-      allow read, write: if request.auth != null && (resource == null || request.auth.uid == resource.data.userId) && (request.resource == null || request.auth.uid == request.resource.data.userId);
+      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
     }
     match /email_history/{docId} {
-      allow read, write: if request.auth != null && (resource == null || request.auth.uid == resource.data.userId) && (request.resource == null || request.auth.uid == request.resource.data.userId);
+      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
     }
     match /campaigns/{docId} {
-      allow read, write: if request.auth != null && (resource == null || request.auth.uid == resource.data.userId) && (request.resource == null || request.auth.uid == request.resource.data.userId);
+      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
     }
   }
 }

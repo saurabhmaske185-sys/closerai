@@ -23,9 +23,19 @@ interface AuthContextType {
   currentUser: User | null;
   userProfile: UserProfile | null;
   loading: boolean;
+  loginAsGuest: (name?: string, company?: string, email?: string) => void;
+  logout: () => Promise<void>;
+  isGuest: boolean;
 }
 
-const AuthContext = createContext<AuthContextType>({ currentUser: null, userProfile: null, loading: true });
+const AuthContext = createContext<AuthContextType>({ 
+  currentUser: null, 
+  userProfile: null, 
+  loading: true,
+  loginAsGuest: () => {},
+  logout: async () => {},
+  isGuest: false,
+});
 
 export const useAuth = () => useContext(AuthContext);
 
@@ -33,8 +43,59 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isGuest, setIsGuest] = useState(() => {
+    return localStorage.getItem('isGuest') === 'true';
+  });
+
+  const loginAsGuest = (name?: string, company?: string, email?: string) => {
+    const guestName = name || 'Saurabh Maske';
+    const guestEmail = email || 'saurabhmaske185@gmail.com';
+    const guestCompany = company || 'Acme Corp';
+    localStorage.setItem('isGuest', 'true');
+    localStorage.setItem('guest_name', guestName);
+    localStorage.setItem('guest_email', guestEmail);
+    localStorage.setItem('guest_company', guestCompany);
+    setIsGuest(true);
+  };
+
+  const logout = async () => {
+    localStorage.removeItem('isGuest');
+    localStorage.removeItem('guest_name');
+    localStorage.removeItem('guest_email');
+    localStorage.removeItem('guest_company');
+    setIsGuest(false);
+    setCurrentUser(null);
+    setUserProfile(null);
+    if (auth) {
+      const { signOut } = await import('firebase/auth');
+      await signOut(auth);
+    }
+  };
 
   useEffect(() => {
+    if (isGuest) {
+      const guestName = localStorage.getItem('guest_name') || 'Saurabh Maske';
+      const guestEmail = localStorage.getItem('guest_email') || 'saurabhmaske185@gmail.com';
+      setCurrentUser({
+        uid: 'guest-user-id',
+        email: guestEmail,
+        displayName: guestName,
+        photoURL: null,
+        emailVerified: true,
+      } as any);
+      setUserProfile({
+        uid: 'guest-user-id',
+        email: guestEmail,
+        displayName: guestName,
+        photoURL: null,
+        planId: 'free',
+        planStatus: 'active',
+        aiGenerationsUsed: 0,
+      });
+      setLoading(false);
+      return;
+    }
+
     if (!auth) {
       setLoading(false);
       return;
@@ -67,10 +128,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     });
 
     return unsubscribe;
-  }, []);
+  }, [isGuest]);
 
   useEffect(() => {
-    if (currentUser && db) {
+    if (currentUser && db && !isGuest) {
       const userRef = doc(db, 'users', currentUser.uid);
       const unsubscribeSnap = onSnapshot(userRef, (doc) => {
         if (doc.exists()) {
@@ -79,7 +140,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       });
       return unsubscribeSnap;
     }
-  }, [currentUser]);
+  }, [currentUser, isGuest]);
 
   if (!auth) {
     return (
@@ -114,7 +175,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }
 
   return (
-    <AuthContext.Provider value={{ currentUser, userProfile, loading }}>
+    <AuthContext.Provider value={{ currentUser, userProfile, loading, loginAsGuest, logout, isGuest }}>
       {children}
     </AuthContext.Provider>
   );

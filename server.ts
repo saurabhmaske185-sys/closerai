@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
@@ -7,15 +8,51 @@ import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import fs from "fs";
 import Stripe from "stripe";
 
-const appletConfig = JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8"));
+async function withRetry<T>(
+  operation: () => Promise<T>,
+  maxRetries: number = 3,
+  baseDelayMs: number = 2000
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await operation();
+    } catch (error: any) {
+      attempt++;
+      if (attempt >= maxRetries) {
+        throw error;
+      }
+      const errorString = error ? (error.toString() + " " + JSON.stringify(error, Object.getOwnPropertyNames(error))) : "";
+      const isRetriable = 
+        errorString.includes("429") || 
+        errorString.includes("503") || 
+        errorString.includes("quota") || 
+        errorString.includes("high demand") ||
+        errorString.includes("Service Unavailable") ||
+        errorString.includes("UNAVAILABLE") ||
+        error.status === 503 ||
+        error.status === 429;
+      if (!isRetriable) {
+        throw error;
+      }
+      console.warn(`Retry attempt ${attempt} due to API error...`);
+      await new Promise(resolve => setTimeout(resolve, baseDelayMs * Math.pow(2, attempt - 1)));
+    }
+  }
+}
+
 
 // Initialize Firebase Admin
+if (!JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8")).projectId) {
+  console.error("Missing VITE_FIREBASE_PROJECT_ID environment variable. Firebase Admin will fail to initialize properly.");
+}
+
 if (!getApps().length) {
   initializeApp({
-    projectId: appletConfig.projectId,
+    projectId: JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8")).projectId,
   });
 }
-const adminDb = getFirestore(getApps()[0], appletConfig.firestoreDatabaseId);
+const adminDb = getFirestore(JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8")).firestoreDatabaseId);
 
 let stripeClient: Stripe | null = null;
 function getStripe(): Stripe {
@@ -32,7 +69,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: '50mb' }));
 
   // API route for Stripe checkout
   app.post("/api/stripe/create-checkout-session", async (req, res) => {
@@ -139,7 +176,7 @@ async function startServer() {
   // API route for generating email
   app.post("/api/gemini/generate-email", async (req, res) => {
     try {
-      const { company, contact, industry, website, tone, goal, instructions, cta, action, userId } = req.body;
+      const { company, contact, industry, website, tone, goal, instructions, action, userId, notes, currentEmail } = req.body;
       
       await checkAndIncrementUsage(userId);
       
@@ -153,10 +190,17 @@ async function startServer() {
           Original Contact: ${contact}
           Original Industry: ${industry}
           Original Website: ${website}
+          Current Email:
+          ${currentEmail || 'None provided'}
 
           Additional Instructions: ${instructions || 'None'}
+          
+          Keep the output in JSON format with these exact keys:
+          "subjectLine": string,
+          "emailBody": string,
+          "followUpEmail": string,
+          "ctaSuggestions": array of strings
           `;
-          // In a real app we would pass the current email to modify
       } else {
         prompt = `
         Generate a highly personalized B2B cold email.
@@ -167,6 +211,7 @@ async function startServer() {
         Website: ${website || 'Unknown'}
         Goal: ${goal || 'Book a discovery meeting'}
         Tone: ${tone || 'Professional'}
+        Additional Notes/Context: ${notes || 'None'}
         
         Additional Instructions: ${instructions || 'None'}
 
@@ -183,8 +228,8 @@ async function startServer() {
         `;
       }
 
-      const response = await ai.models.generateContentStream({
-        model: "gemini-3.5-flash",
+      const response = await withRetry(() => ai.models.generateContentStream({
+        model: "gemini-flash-lite-latest",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -199,7 +244,7 @@ async function startServer() {
             required: ["subjectLine", "emailBody", "followUpEmail", "ctaSuggestions"]
           }
         }
-      });
+      }));
 
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
@@ -238,8 +283,8 @@ async function startServer() {
         Based on the provided information and your knowledge of this company and industry, provide a detailed analysis formatted as JSON.
       `;
 
-      const response = await ai.models.generateContentStream({
-        model: "gemini-3.5-flash",
+      const response = await withRetry(() => ai.models.generateContentStream({
+        model: "gemini-flash-lite-latest",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -271,7 +316,7 @@ async function startServer() {
             required: ["summary", "products", "targetCustomers", "painPoints", "growthOpportunities", "salesOpportunities", "objections", "pitch", "recommendations"]
           }
         }
-      });
+      }));
 
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
@@ -320,8 +365,8 @@ async function startServer() {
         "followUps": array of strings (exactly 3 strings)
         `;
 
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
+      const response = await withRetry(() => ai.models.generateContent({
+        model: "gemini-flash-lite-latest",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -335,16 +380,25 @@ async function startServer() {
             required: ["subjectLine", "emailBody", "followUps"]
           }
         }
-      });
+      }));
 
-      const text = response.text;
+      let text = response.text;
       if (!text) throw new Error("Empty response from AI");
+      
+      // Strip markdown code blocks if Gemini returned them despite responseMimeType
+      text = text.replace(/^```(json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+      
       const parsed = JSON.parse(text);
       res.json(parsed);
     } catch (error: any) {
       console.error('Error generating campaign email:', error);
       res.status(500).json({ error: error.message || 'An error occurred' });
     }
+  });
+
+  // Catch-all for API routes to prevent Vite SPA fallback from serving HTML
+  app.all('/api/*', (req, res) => {
+    res.status(404).json({ error: `API route not found: ${req.method} ${req.path}` });
   });
 
   // Vite middleware for development
@@ -361,6 +415,16 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  // Global error handler to ensure JSON responses for API routes
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    console.error("Global Error Handler caught:", err);
+    if (req.path.startsWith('/api/')) {
+      res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' });
+    } else {
+      next(err);
+    }
+  });
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);

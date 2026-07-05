@@ -4,13 +4,13 @@ import { motion } from 'motion/react';
 import { Brain, Search, Sparkles, Building2, Globe, Users, Briefcase, RefreshCcw, Loader2, ChevronRight, Target, Lightbulb, AlertTriangle, Presentation, Mail, Clock, Phone, Linkedin, MessageSquare, ListTodo } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useLeads } from '../context/LeadsContext';
 import { db } from '../lib/firebase';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 
 export default function LeadIntelligence() {
   const { currentUser } = useAuth();
-  const [leads, setLeads] = useState<any[]>([]);
-  const [isLoadingLeads, setIsLoadingLeads] = useState(true);
+  const { leads, isLoading: isLoadingLeads } = useLeads();
   const [selectedLead, setSelectedLead] = useState<any>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [aiOutput, setAiOutput] = useState<{
@@ -36,25 +36,13 @@ export default function LeadIntelligence() {
   const [rawText, setRawText] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  // Fetch Leads
+  // Set initial lead
   useEffect(() => {
-    if (!currentUser?.uid || !db) return;
+    if (!isLoadingLeads && leads.length > 0 && !selectedLead) {
+      setSelectedLead(leads[0]);
+    }
+  }, [leads, isLoadingLeads, selectedLead]);
 
-    const fetchLeads = async () => {
-      try {
-        const q = query(collection(db, 'leads'), where('userId', '==', currentUser.uid));
-        const snapshot = await getDocs(q);
-        const fetchedLeads = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setLeads(fetchedLeads);
-      } catch (err) {
-        console.error("Error fetching leads:", err);
-      } finally {
-        setIsLoadingLeads(false);
-      }
-    };
-    
-    fetchLeads();
-  }, [currentUser]);
 
   const analyzeCompany = async () => {
     if (!selectedLead) {
@@ -104,7 +92,9 @@ export default function LeadIntelligence() {
               const data = line.replace('data: ', '');
               if (data === '[DONE]') {
                  try {
-                   const parsed = JSON.parse(accumulatedText);
+                   let cleanText = accumulatedText.trim();
+                   cleanText = cleanText.replace(/^```(json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+                   const parsed = JSON.parse(cleanText);
                    setAiOutput(parsed);
                  } catch(e) {
                    console.error("Failed to parse JSON:", e, accumulatedText);
@@ -118,7 +108,8 @@ export default function LeadIntelligence() {
                   setRawText(accumulatedText);
                   
                   try {
-                    const tempParse = accumulatedText.trim();
+                    let tempParse = accumulatedText.trim();
+                    tempParse = tempParse.replace(/^```(json)?\n?/i, '').replace(/\n?```$/i, '').trim();
                     if (tempParse.startsWith('{') && tempParse.endsWith('}')) {
                          setAiOutput(JSON.parse(tempParse));
                     } else if (tempParse.startsWith('{')) {

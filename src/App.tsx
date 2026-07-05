@@ -10,6 +10,7 @@ import AISalesEmployee from './pages/AISalesEmployee';
 import LeadIntelligence from './pages/LeadIntelligence';
 import Billing from './pages/Billing';
 import { AuthProvider } from './context/AuthContext';
+import { LeadsProvider } from './context/LeadsContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 import Campaigns from './pages/Campaigns';
@@ -17,7 +18,8 @@ import Campaigns from './pages/Campaigns';
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <LeadsProvider>
+        <BrowserRouter>
         <motion.div 
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -61,7 +63,8 @@ export default function App() {
             } />
           </Routes>
         </motion.div>
-      </BrowserRouter>
+        </BrowserRouter>
+      </LeadsProvider>
     </AuthProvider>
   );
 }

@@ -5,39 +5,75 @@ import { Users, Mail, MousePointerClick, Calendar, TrendingUp, Sparkles, Plus, M
 import { collection, query, where, onSnapshot, orderBy, limit } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
+import { useLeads } from '../context/LeadsContext';
 import { Link } from 'react-router-dom';
 import { Lead } from '../types';
+import { guestStorage } from '../lib/guestStorage';
 
 export default function Dashboard() {
-  const { currentUser } = useAuth();
-  const [recentLeads, setRecentLeads] = useState<Lead[]>([]);
-  const [totalLeads, setTotalLeads] = useState(0);
+  const { currentUser, isGuest } = useAuth();
+  const { leads, isLoading: isLoadingLeads } = useLeads();
   const [emailsSent, setEmailsSent] = useState(0);
-  const [isLoading, setIsLoading] = useState(true);
+  const [manualEmailsSent, setManualEmailsSent] = useState(0);
+  const [campaignEmailsSent, setCampaignEmailsSent] = useState(0);
+  const [isLoadingEmails, setIsLoadingEmails] = useState(true);
+
+  const [activeCampaigns, setActiveCampaigns] = useState(0);
+  const [avgReplyRate, setAvgReplyRate] = useState(0);
+
+  const recentLeads = leads.slice(0, 5) as Lead[];
+  const totalLeads = leads.length;
+  const isLoading = isLoadingLeads || isLoadingEmails;
 
   useEffect(() => {
+    if (isGuest) {
+      const loadGuestDashboard = () => {
+        const guestEmails = guestStorage.getEmails();
+        setManualEmailsSent(guestEmails.length);
+
+        const guestCampaigns = guestStorage.getCampaigns();
+        let sent = 0;
+        let active = 0;
+        let totalReplyRate = 0;
+        let campaignsWithReplyRate = 0;
+
+        guestCampaigns.forEach((campaign) => {
+          if (campaign.status === 'active') active++;
+          if (campaign.analytics?.emailsGenerated) {
+            sent += campaign.analytics.emailsGenerated;
+          }
+          if (campaign.analytics?.estimatedReplyRate) {
+            totalReplyRate += campaign.analytics.estimatedReplyRate;
+            campaignsWithReplyRate++;
+          }
+        });
+
+        setCampaignEmailsSent(sent);
+        setActiveCampaigns(active);
+        setAvgReplyRate(campaignsWithReplyRate > 0 ? Math.round(totalReplyRate / campaignsWithReplyRate) : 0);
+        setIsLoadingEmails(false);
+      };
+
+      loadGuestDashboard();
+      window.addEventListener('storage_guest_campaigns', loadGuestDashboard);
+      window.addEventListener('storage_guest_emails', loadGuestDashboard);
+      return () => {
+        window.removeEventListener('storage_guest_campaigns', loadGuestDashboard);
+        window.removeEventListener('storage_guest_emails', loadGuestDashboard);
+      };
+    }
+
     if (!currentUser?.uid || !db) return;
 
-    const leadsQuery = query(
-      collection(db, 'leads'),
+    const emailsQuery = query(
+      collection(db, 'email_history'),
       where('userId', '==', currentUser.uid)
     );
 
-    const unsubscribeLeads = onSnapshot(leadsQuery, (snapshot) => {
-      const fetchedLeads: Lead[] = [];
-      snapshot.forEach((doc) => {
-        fetchedLeads.push({ id: doc.id, ...doc.data() } as Lead);
-      });
-      
-      fetchedLeads.sort((a, b) => {
-        const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-        const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
-        return timeB - timeA;
-      });
-
-      setTotalLeads(fetchedLeads.length);
-      setRecentLeads(fetchedLeads.slice(0, 5));
-      setIsLoading(false);
+    const unsubscribeEmails = onSnapshot(emailsQuery, (snapshot) => {
+      let sent = snapshot.size; // Emails generated manually
+      setManualEmailsSent(sent);
+      setIsLoadingEmails(false);
     });
 
     const campaignsQuery = query(
@@ -47,26 +83,38 @@ export default function Dashboard() {
 
     const unsubscribeCampaigns = onSnapshot(campaignsQuery, (snapshot) => {
       let sent = 0;
+      let active = 0;
+      let totalReplyRate = 0;
+      let campaignsWithReplyRate = 0;
+      
       snapshot.forEach((doc) => {
         const data = doc.data();
+        if (data.status === 'active') active++;
         if (data.analytics?.emailsGenerated) {
           sent += data.analytics.emailsGenerated;
         }
+        if (data.analytics?.estimatedReplyRate) {
+          totalReplyRate += data.analytics.estimatedReplyRate;
+          campaignsWithReplyRate++;
+        }
       });
-      setEmailsSent(sent);
+      
+      setCampaignEmailsSent(sent);
+      setActiveCampaigns(active);
+      setAvgReplyRate(campaignsWithReplyRate > 0 ? Math.round(totalReplyRate / campaignsWithReplyRate) : 0);
     });
 
     return () => {
-      unsubscribeLeads();
+      unsubscribeEmails();
       unsubscribeCampaigns();
     };
-  }, [currentUser]);
+  }, [currentUser, isGuest]);
 
   const stats = [
-    { name: 'Total Leads Found', value: totalLeads.toString(), change: '+100%', changeType: 'positive', icon: Users },
-    { name: 'Emails Sent', value: emailsSent.toString(), change: '+100%', changeType: 'positive', icon: Mail },
-    { name: 'Average Open Rate', value: emailsSent > 0 ? '42.5%' : '0%', change: '0%', changeType: 'positive', icon: MousePointerClick },
-    { name: 'Meetings Booked', value: (Math.floor(emailsSent * 0.1)).toString(), change: '0%', changeType: 'positive', icon: Calendar },
+    { name: 'Total Leads Found', value: totalLeads.toString(), change: '', changeType: 'neutral', icon: Users },
+    { name: 'Emails Generated', value: (manualEmailsSent + campaignEmailsSent).toString(), change: '', changeType: 'neutral', icon: Mail },
+    { name: 'Active Campaigns', value: activeCampaigns.toString(), change: '', changeType: 'neutral', icon: Sparkles },
+    { name: 'Average Est. Reply Rate', value: `${avgReplyRate}%`, change: '', changeType: 'neutral', icon: MousePointerClick },
   ];
 
   return (
@@ -227,16 +275,19 @@ export default function Dashboard() {
                 
                 <h4 className="text-base font-semibold text-white mb-2">Suggested Actions</h4>
                 <div className="space-y-3">
-                  {[
-                    "Draft follow-up for TechCorp",
-                    "Analyze yesterday's bounce rate",
-                    "Find 50 CTOs in San Francisco"
-                  ].map((action, i) => (
-                    <Link to="/ai-employee" key={i} className="w-full text-left p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-colors text-sm text-neutral-300 font-light flex items-center justify-between group">
-                      <span>{action}</span>
+                  {recentLeads.length > 0 ? (
+                    recentLeads.slice(0, 3).map((lead, i) => (
+                      <Link to={`/dashboard/ai-sales-employee?leadId=${lead.id}`} key={i} className="w-full text-left p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-colors text-sm text-neutral-300 font-light flex items-center justify-between group">
+                        <span>Draft follow-up for {lead.company || lead.contactName || 'Lead'}</span>
+                        <TrendingUp className="h-4 w-4 text-neutral-500 group-hover:text-blue-400 transition-colors" />
+                      </Link>
+                    ))
+                  ) : (
+                    <Link to="/leads" className="w-full text-left p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-colors text-sm text-neutral-300 font-light flex items-center justify-between group">
+                      <span>Add your first lead to get AI suggestions</span>
                       <TrendingUp className="h-4 w-4 text-neutral-500 group-hover:text-blue-400 transition-colors" />
                     </Link>
-                  ))}
+                  )}
                 </div>
               </div>
             </div>

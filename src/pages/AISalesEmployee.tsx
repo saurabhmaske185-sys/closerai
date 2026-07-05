@@ -4,15 +4,21 @@ import { motion } from 'motion/react';
 import { Sparkles, Play, Rewind, RefreshCcw, Shrink, Expand, Briefcase, Smile, Send, Copy, Download, ChevronRight, Loader2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useLeads } from '../context/LeadsContext';
 import { db } from '../lib/firebase';
-import { collection, query, where, getDocs, addDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { guestStorage } from '../lib/guestStorage';
 
 export default function AISalesEmployee() {
-  const { currentUser } = useAuth();
-  const [leads, setLeads] = useState<any[]>([]);
-  const [isLoadingLeads, setIsLoadingLeads] = useState(true);
+  const { currentUser, isGuest } = useAuth();
+  const { leads, isLoading: isLoadingLeads } = useLeads();
   const [selectedLead, setSelectedLead] = useState<any>(null);
   
+  const location = useLocation();
+  const navigate = useNavigate();
+  
+  const [notes, setNotes] = useState('');
   const [instructions, setInstructions] = useState('');
   const [tone, setTone] = useState('Professional');
   const [goal, setGoal] = useState('Book Discovery Call');
@@ -27,29 +33,41 @@ export default function AISalesEmployee() {
   const [rawText, setRawText] = useState(''); // Store the raw stream text
   const [error, setError] = useState<string | null>(null);
   
-  // Fetch Leads
+  // Set initial lead based on URL or first available
   useEffect(() => {
-    if (!currentUser?.uid || !db) return;
-
-    const fetchLeads = async () => {
-      try {
-        const q = query(collection(db, 'leads'), where('userId', '==', currentUser.uid));
-        const snapshot = await getDocs(q);
-        const fetchedLeads = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setLeads(fetchedLeads);
-      } catch (err) {
-        console.error("Error fetching leads:", err);
-      } finally {
-        setIsLoadingLeads(false);
+    if (!isLoadingLeads && leads.length > 0 && !selectedLead) {
+      const searchParams = new URLSearchParams(location.search);
+      const leadId = searchParams.get('leadId');
+      if (leadId) {
+        const found = leads.find(l => l.id === leadId);
+        if (found) {
+          setSelectedLead(found);
+          return;
+        }
       }
-    };
-    
-    fetchLeads();
-  }, [currentUser]);
+      setSelectedLead(leads[0]);
+    }
+  }, [leads, isLoadingLeads, location.search, selectedLead]);
 
   const saveEmailToHistory = async (finalOutput: any) => {
-    if (!currentUser?.uid || !db || !selectedLead) return;
+    if (!currentUser?.uid || (!db && !isGuest) || !selectedLead) return;
     try {
+      if (isGuest) {
+        const currentEmails = guestStorage.getEmails();
+        const newEmail = {
+          id: 'guest-email-' + Date.now(),
+          userId: currentUser.uid,
+          leadId: selectedLead.id,
+          leadName: selectedLead.contactName || 'Lead',
+          leadCompany: selectedLead.company || 'Unknown',
+          subjectLine: finalOutput.subjectLine || '',
+          body: finalOutput.emailBody || '',
+          followUp: finalOutput.followUpEmail || '',
+          createdAt: new Date().toISOString()
+        };
+        guestStorage.saveEmails([newEmail, ...currentEmails]);
+        return;
+      }
       await addDoc(collection(db, 'email_history'), {
         userId: currentUser.uid,
         leadId: selectedLead.id,
@@ -84,10 +102,12 @@ export default function AISalesEmployee() {
           contact: selectedLead.contactName,
           industry: selectedLead.industry,
           website: selectedLead.website,
+          notes,
           tone,
           goal,
           instructions,
-          action
+          action,
+          currentEmail: aiOutput?.emailBody
         })
       });
 
@@ -101,25 +121,31 @@ export default function AISalesEmployee() {
       const decoder = new TextDecoder();
       let done = false;
       let accumulatedText = "";
+      let buffer = "";
 
       while (!done) {
         const { value, done: doneReading } = await reader.read();
         done = doneReading;
         if (value) {
-          const chunkValue = decoder.decode(value);
-          const lines = chunkValue.split('\n\n');
-          for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              const data = line.replace('data: ', '');
+          buffer += decoder.decode(value, { stream: !done });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() || "";
+          
+          for (const part of parts) {
+            if (part.startsWith('data: ')) {
+              const data = part.replace('data: ', '');
               if (data === '[DONE]') {
                  try {
-                   const parsed = JSON.parse(accumulatedText);
+                   let cleanText = accumulatedText.trim();
+                   cleanText = cleanText.replace(/^```(json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+                   const parsed = JSON.parse(cleanText);
                    setAiOutput(parsed);
                    if (parsed.emailBody) {
                      await saveEmailToHistory(parsed);
                    }
-                 } catch(e) {
+                 } catch(e: any) {
                    console.error("Failed to parse JSON:", e, accumulatedText);
+                   setError("Failed to parse AI output. Please try again.");
                  }
                  break;
               }
@@ -131,13 +157,9 @@ export default function AISalesEmployee() {
                   
                   // Optimistic parsing for streaming UI
                   try {
-                    const tempParse = accumulatedText.trim();
-                    if(tempParse.startsWith('{') && !tempParse.endsWith('}')) {
-                         const obj = JSON.parse(tempParse + '"}'); 
-                         if(obj.subjectLine) {
-                             setAiOutput(prev => ({...prev, subjectLine: obj.subjectLine}));
-                         }
-                    } else if (tempParse.startsWith('{') && tempParse.endsWith('}')) {
+                    let tempParse = accumulatedText.trim();
+                    tempParse = tempParse.replace(/^```(json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+                    if (tempParse.startsWith('{') && tempParse.endsWith('}')) {
                          setAiOutput(JSON.parse(tempParse));
                     }
                   } catch(e) {
@@ -145,7 +167,7 @@ export default function AISalesEmployee() {
                   }
                 }
               } catch (e) {
-                 // ignore empty or unparseable chunks
+                 console.error("Failed to parse SSE data chunk", e, data);
               }
             }
           }
@@ -250,6 +272,8 @@ export default function AISalesEmployee() {
                 <div>
                   <label className="block text-xs font-medium text-neutral-500 mb-1">Context / Notes</label>
                   <textarea 
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
                     className="w-full h-24 bg-white/5 border border-white/10 rounded-lg p-2 text-sm text-neutral-300 focus:ring-1 focus:ring-blue-500"
                     placeholder="E.g. Met at SaaStr, they are using Salesforce..."
                   />
@@ -367,7 +391,7 @@ export default function AISalesEmployee() {
           </div>
 
           <div className="flex-1 p-5 overflow-y-auto">
-            {isGenerating && !aiOutput && (
+            {isGenerating && !aiOutput && !rawText && (
               <div className="flex flex-col items-center justify-center h-full text-center space-y-4">
                 <motion.div
                    animate={{ scale: [1, 1.2, 1], opacity: [0.5, 1, 0.5] }}

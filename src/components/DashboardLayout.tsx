@@ -100,9 +100,9 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
                       <p className="mt-1 text-xs leading-5 text-neutral-400">
                         Get more AI Agents and unlimited emails.
                       </p>
-                      <button className="mt-3 text-xs font-semibold text-blue-400 hover:text-blue-300">
+                      <Link to="/dashboard/billing" className="mt-3 inline-block text-xs font-semibold text-blue-400 hover:text-blue-300">
                         View plans &rarr;
-                      </button>
+                      </Link>
                     </div>
                   </li>
                 </ul>
@@ -160,9 +160,9 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
                   <p className="mt-1 text-xs leading-5 text-neutral-400">
                     Get more AI Agents and unlimited emails.
                   </p>
-                  <button className="mt-3 text-xs font-semibold text-blue-400 hover:text-blue-300">
+                  <Link to="/dashboard/billing" className="mt-3 inline-block text-xs font-semibold text-blue-400 hover:text-blue-300">
                     View plans &rarr;
-                  </button>
+                  </Link>
                 </div>
               </li>
             </ul>

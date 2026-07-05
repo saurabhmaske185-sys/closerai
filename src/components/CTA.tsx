@@ -33,10 +33,10 @@ export function CTA() {
                 Start Free Trial
               </Link>
             </div>
-            <button className="w-full sm:w-auto rounded-full bg-neutral-900/40 backdrop-blur-xl border border-neutral-700/50 px-10 py-5 text-lg font-medium text-white transition-all hover:bg-neutral-800/60 hover:border-neutral-500 flex items-center justify-center gap-2 shadow-xl group">
+            <a href="mailto:saurabhmaske185@gmail.com" className="w-full sm:w-auto rounded-full bg-neutral-900/40 backdrop-blur-xl border border-neutral-700/50 px-10 py-5 text-lg font-medium text-white transition-all hover:bg-neutral-800/60 hover:border-neutral-500 flex items-center justify-center gap-2 shadow-xl group">
               <Play className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors" />
               Book Demo
-            </button>
+            </a>
           </div>
         </motion.div>
       </div>

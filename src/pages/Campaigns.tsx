@@ -1,17 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { useAuth } from '../context/AuthContext';
+import { useLeads } from '../context/LeadsContext';
 import { db } from '../lib/firebase';
-import { collection, query, where, getDocs, addDoc, updateDoc, doc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, getDoc, addDoc, updateDoc, doc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { Plus, Play, Pause, Copy, Trash2, ChevronRight, Loader2, BarChart, CheckCircle2, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { Lead, CampaignEmail, Campaign } from '../types';
+import { guestStorage } from '../lib/guestStorage';
 
 export default function Campaigns() {
-  const { currentUser } = useAuth();
+  const { currentUser, isGuest } = useAuth();
+  const { leads, isLoading: isLoadingLeads } = useLeads();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [leads, setLeads] = useState<Lead[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   
   const [view, setView] = useState<'list' | 'create' | 'detail'>('list');
@@ -37,12 +39,12 @@ export default function Campaigns() {
   const fetchData = async () => {
     setIsLoading(true);
     try {
-      const [leadsSnap, campaignsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'leads'), where('userId', '==', currentUser!.uid))),
-        getDocs(query(collection(db, 'campaigns'), where('userId', '==', currentUser!.uid)))
-      ]);
+      if (isGuest) {
+        setCampaigns(guestStorage.getCampaigns());
+        return;
+      }
+      const campaignsSnap = await getDocs(query(collection(db, 'campaigns'), where('userId', '==', currentUser!.uid)));
 
-      setLeads(leadsSnap.docs.map(d => ({ id: d.id, ...d.data() } as Lead)));
       setCampaigns(campaignsSnap.docs.map(d => ({ id: d.id, ...d.data() } as Campaign)));
     } catch (err) {
       console.error(err);
@@ -64,18 +66,40 @@ export default function Campaigns() {
       targetAudience,
       tone,
       cta,
-      status: 'draft',
+      status: 'draft' as const,
       selectedLeads: selectedLeadsData,
       emails: [],
       analytics: {
         emailsGenerated: 0,
         leadsSelected: selectedLeadsData.length,
-        estimatedReplyRate: Math.floor(Math.random() * 15) + 5 // Mock reply rate 5-20%
+        estimatedReplyRate: 0 // Will be updated as emails are generated
       },
       createdAt: serverTimestamp()
     };
 
     try {
+      if (isGuest) {
+        const currentCampaigns = guestStorage.getCampaigns();
+        const created: Campaign = {
+          ...newCampaign,
+          id: 'guest-campaign-' + Date.now(),
+          createdAt: { toMillis: () => Date.now() }
+        } as any;
+        guestStorage.saveCampaigns([created, ...currentCampaigns]);
+        setCampaigns([created, ...currentCampaigns]);
+        setView('detail');
+        setSelectedCampaign(created);
+        
+        // Reset form
+        setName('');
+        setGoal('Book Discovery Call');
+        setTargetAudience('');
+        setTone('Professional');
+        setCta('');
+        setSelectedLeadIds(new Set());
+        return;
+      }
+
       const docRef = await addDoc(collection(db, 'campaigns'), newCampaign);
       const created = { id: docRef.id, ...newCampaign } as Campaign;
       setCampaigns([created, ...campaigns]);
@@ -97,6 +121,14 @@ export default function Campaigns() {
   const deleteCampaign = async (id: string) => {
     if(!confirm('Are you sure you want to delete this campaign?')) return;
     try {
+      if (isGuest) {
+        const currentCampaigns = guestStorage.getCampaigns();
+        const updated = currentCampaigns.filter(c => c.id !== id);
+        guestStorage.saveCampaigns(updated);
+        setCampaigns(updated);
+        if (selectedCampaign?.id === id) setView('list');
+        return;
+      }
       await deleteDoc(doc(db, 'campaigns', id));
       setCampaigns(campaigns.filter(c => c.id !== id));
       if (selectedCampaign?.id === id) setView('list');
@@ -110,7 +142,7 @@ export default function Campaigns() {
     const duplicated = {
       ...campaign,
       name: `${campaign.name} (Copy)`,
-      status: 'draft',
+      status: 'draft' as const,
       emails: [],
       analytics: {
         ...campaign.analytics,
@@ -120,6 +152,17 @@ export default function Campaigns() {
     };
     delete (duplicated as any).id;
     try {
+      if (isGuest) {
+        const currentCampaigns = guestStorage.getCampaigns();
+        const created: Campaign = {
+          ...duplicated,
+          id: 'guest-campaign-' + Date.now(),
+          createdAt: { toMillis: () => Date.now() }
+        } as any;
+        guestStorage.saveCampaigns([created, ...currentCampaigns]);
+        setCampaigns([created, ...currentCampaigns]);
+        return;
+      }
       const docRef = await addDoc(collection(db, 'campaigns'), duplicated);
       setCampaigns([{ id: docRef.id, ...duplicated } as Campaign, ...campaigns]);
     } catch (err) {
@@ -132,7 +175,13 @@ export default function Campaigns() {
     setIsGenerating(true);
     
     let updatedCampaign: Campaign = { ...campaign, status: 'active' };
-    await updateDoc(doc(db, 'campaigns', campaign.id), { status: 'active' });
+    if (isGuest) {
+      const current = guestStorage.getCampaigns();
+      const updated = current.map(c => c.id === campaign.id ? { ...c, status: 'active' as const } : c);
+      guestStorage.saveCampaigns(updated);
+    } else {
+      await updateDoc(doc(db, 'campaigns', campaign.id), { status: 'active' });
+    }
     setCampaigns(prev => prev.map(c => c.id === campaign.id ? updatedCampaign : c));
     setSelectedCampaign(updatedCampaign);
 
@@ -140,8 +189,23 @@ export default function Campaigns() {
     
     for (let i = 0; i < pendingLeads.length; i++) {
       // Check if paused during loop
-      // We need a ref or something to actually check real-time state, but for simplicity we rely on React state updates between ticks
-      // To properly handle pause, we'll check a local mutable flag if needed, but since we await fetch, we can just check if still active
+      try {
+        let currentStatus = 'active';
+        if (isGuest) {
+          const current = guestStorage.getCampaigns().find(c => c.id === campaign.id);
+          if (current) currentStatus = current.status;
+        } else {
+          const snap = await getDoc(doc(db, 'campaigns', campaign.id));
+          if (snap.exists()) {
+            currentStatus = snap.data().status;
+          }
+        }
+        if (currentStatus !== 'active') {
+          break; // User paused it
+        }
+      } catch(e) {
+        // ignore
+      }
       
       setCurrentLeadIndex(campaign.selectedLeads.length - pendingLeads.length + i + 1);
       const lead = pendingLeads[i];
@@ -185,15 +249,36 @@ export default function Campaigns() {
           }
         };
 
-        if (i === pendingLeads.length - 1) {
+        let currentStatus = updatedCampaign.status;
+        try {
+          if (isGuest) {
+            const current = guestStorage.getCampaigns().find(c => c.id === campaign.id);
+            if (current) currentStatus = current.status;
+          } else {
+            const snap = await getDoc(doc(db, 'campaigns', campaign.id));
+            if (snap.exists()) {
+               currentStatus = snap.data().status;
+            }
+          }
+        } catch(e) {}
+        
+        if (currentStatus === 'paused') {
+          updatedCampaign.status = 'paused';
+        } else if (i === pendingLeads.length - 1) {
           updatedCampaign.status = 'completed';
         }
 
-        await updateDoc(doc(db, 'campaigns', campaign.id), {
-          emails: updatedCampaign.emails,
-          analytics: updatedCampaign.analytics,
-          status: updatedCampaign.status
-        });
+        if (isGuest) {
+          const current = guestStorage.getCampaigns();
+          const updated = current.map(c => c.id === campaign.id ? updatedCampaign : c);
+          guestStorage.saveCampaigns(updated);
+        } else {
+          await updateDoc(doc(db, 'campaigns', campaign.id), {
+            emails: updatedCampaign.emails,
+            analytics: updatedCampaign.analytics,
+            status: updatedCampaign.status
+          });
+        }
         
         setCampaigns(prev => prev.map(c => c.id === campaign.id ? updatedCampaign : c));
         setSelectedCampaign(updatedCampaign);
@@ -202,7 +287,13 @@ export default function Campaigns() {
         console.error("Error generating for lead:", lead.company, err);
         // On error, pause the campaign
         updatedCampaign.status = 'paused';
-        await updateDoc(doc(db, 'campaigns', campaign.id), { status: 'paused' });
+        if (isGuest) {
+          const current = guestStorage.getCampaigns();
+          const updated = current.map(c => c.id === campaign.id ? updatedCampaign : c);
+          guestStorage.saveCampaigns(updated);
+        } else {
+          await updateDoc(doc(db, 'campaigns', campaign.id), { status: 'paused' });
+        }
         setCampaigns(prev => prev.map(c => c.id === campaign.id ? updatedCampaign : c));
         setSelectedCampaign(updatedCampaign);
         break;
@@ -533,13 +624,17 @@ export default function Campaigns() {
                         onClick={() => {
                           if (selectedCampaign.status === 'active') {
                             // Pause logic
-                            // Simulating pause by changing state (actual pause requires breaking the loop, we handled it mostly by checking state, but since runCampaign loops, we can't cleanly break from here without complex state. We'll just update db so it pauses on next error/refresh)
-                            // A real implementation would use AbortController or a ref to stop the loop.
-                            // For UI purposes, we'll mark it paused.
+                            // Simulating pause by changing state
                             const updated: Campaign = { ...selectedCampaign, status: 'paused' };
                             setSelectedCampaign(updated);
-                            updateDoc(doc(db, 'campaigns', selectedCampaign.id), { status: 'paused' });
-                            setIsGenerating(false);
+                            if (isGuest) {
+                              const current = guestStorage.getCampaigns();
+                              const updatedList = current.map(c => c.id === selectedCampaign.id ? updated : c);
+                              guestStorage.saveCampaigns(updatedList);
+                              setCampaigns(updatedList);
+                            } else {
+                              updateDoc(doc(db, 'campaigns', selectedCampaign.id), { status: 'paused' });
+                            }
                           } else {
                             runCampaign(selectedCampaign);
                           }
@@ -555,7 +650,7 @@ export default function Campaigns() {
                         {selectedCampaign.status === 'active' ? (
                           <><Pause className="h-4 w-4" /> Pause Campaign</>
                         ) : (
-                          <><Play className="h-4 w-4" /> {isGenerating ? 'Resuming...' : 'Run Campaign'}</>
+                          <><Play className="h-4 w-4" /> {isGenerating ? 'Pausing...' : 'Run Campaign'}</>
                         )}
                       </button>
                     )}

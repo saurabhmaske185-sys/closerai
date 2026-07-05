@@ -7,9 +7,11 @@ import { cn } from '../lib/utils';
 import { createUserWithEmailAndPassword, signInWithPopup, updateProfile } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
+import { useAuth } from '../context/AuthContext';
 
 export default function Signup() {
   const navigate = useNavigate();
+  const { loginAsGuest } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -83,6 +85,15 @@ export default function Signup() {
     } catch (err: any) {
       setError(err.message || 'Failed to sign up with Google.');
     }
+  };
+
+  const handleGuestLogin = () => {
+    setIsLoading(true);
+    loginAsGuest(formData.name, formData.company, formData.email);
+    setSuccess(true);
+    setTimeout(() => {
+      navigate('/dashboard');
+    }, 1000);
   };
 
   return (
@@ -271,7 +282,7 @@ export default function Signup() {
                 type="submit"
                 disabled={isLoading}
                 className={cn(
-                  "relative flex w-full justify-center rounded-xl px-3 py-3 text-sm font-semibold leading-6 text-white transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 overflow-hidden",
+                  "relative flex w-full justify-center rounded-xl px-3 py-3 text-sm font-semibold leading-6 text-white transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 overflow-hidden mb-3",
                   isLoading 
                     ? "bg-neutral-800 cursor-not-allowed" 
                     : "bg-blue-600 hover:bg-blue-500 focus-visible:outline-blue-600"
@@ -285,6 +296,15 @@ export default function Signup() {
                 {!isLoading && (
                   <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/10 to-transparent hover:animate-[shimmer_1.5s_infinite]" />
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleGuestLogin}
+                disabled={isLoading}
+                className="relative flex w-full justify-center rounded-xl px-3 py-3 text-sm font-semibold leading-6 text-blue-400 bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/20 transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 overflow-hidden"
+              >
+                Continue as Guest (Try instantly!)
               </button>
             </div>
           </>

@@ -6,9 +6,11 @@ import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
+import { useAuth } from '../context/AuthContext';
 
 export default function Login() {
   const navigate = useNavigate();
+  const { loginAsGuest } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -41,6 +43,15 @@ export default function Login() {
     } catch (err: any) {
       setError(err.message || 'Failed to sign in with Google.');
     }
+  };
+
+  const handleGuestLogin = () => {
+    setIsLoading(true);
+    loginAsGuest();
+    setSuccess(true);
+    setTimeout(() => {
+      navigate('/dashboard');
+    }, 1000);
   };
 
   return (
@@ -152,13 +163,17 @@ export default function Login() {
             type="submit"
             disabled={isLoading || success}
             className={cn(
-              "relative flex w-full justify-center rounded-xl px-3 py-3 text-sm font-semibold leading-6 text-white transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 overflow-hidden",
+              "relative flex w-full justify-center rounded-xl px-3 py-3 text-sm font-semibold leading-6 text-white transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 overflow-hidden mb-3",
               isLoading || success 
                 ? "bg-neutral-800 cursor-not-allowed" 
                 : "bg-blue-600 hover:bg-blue-500 focus-visible:outline-blue-600"
             )}
           >
-            {isLoading ? (
+            {isLoading && !formData.email ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : success && !formData.email ? (
+              "Accessing guest mode..."
+            ) : isLoading ? (
               <Loader2 className="w-5 h-5 animate-spin" />
             ) : success ? (
               "Signing in..."
@@ -168,6 +183,15 @@ export default function Login() {
             {!isLoading && !success && (
               <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/10 to-transparent hover:animate-[shimmer_1.5s_infinite]" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleGuestLogin}
+            disabled={isLoading || success}
+            className="relative flex w-full justify-center rounded-xl px-3 py-3 text-sm font-semibold leading-6 text-blue-400 bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/20 transition-all shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 overflow-hidden"
+          >
+            Continue as Guest (Try instantly!)
           </button>
         </div>
       </form>
